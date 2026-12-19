@@ -1,0 +1,131 @@
+name: Build, attest & publish release
+
+# Builds Hivemind on GitHub's runners from the tagged private source and publishes the Windows
+# installer here with a signed build-provenance attestation. Check a download with:
+#   gh attestation verify Hivemind-Setup-X.Y.Z.exe --repo kildreyn/hivemind-releases
+#
+# Started by kildreyn/hivemind's Release workflow, which creates a branch build/vX.Y.Z (publish)
+# or build-test/vX.Y.Z (dry run). Needs the RELEASES_TOKEN secret: read access to kildreyn/hivemind.
+
+on:
+  create:
+
+permissions:
+  contents: write
+  id-token: write
+  attestations: write
+
+jobs:
+  build:
+    if: github.event.ref_type == 'branch' && (startsWith(github.event.ref, 'build/v') || startsWith(github.event.ref, 'build-test/v'))
+    runs-on: windows-latest
+    timeout-minutes: 40
+    steps:
+      - name: Read version
+        id: meta
+        shell: pwsh
+        env:
+          REF: ${{ github.event.ref }}
+        run: |
+          $version = $env:REF -replace '^build(-test)?/v', ''
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid version in branch name: $env:REF" }
+          "version=$version" >> $env:GITHUB_OUTPUT
+          "publish=$(if ($env:REF.StartsWith('build/')) { 'true' } else { 'false' })" >> $env:GITHUB_OUTPUT
+
+      - name: Checkout tagged source
+        uses: actions/checkout@v4
+        with:
+          repository: kildreyn/hivemind
+          ref: v${{ steps.meta.outputs.version }}
+          token: ${{ secrets.RELEASES_TOKEN }}
+          path: source
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: source/package-lock.json
+
+      - name: Prepare release notes
+        shell: pwsh
+        run: |
+          $version = "${{ steps.meta.outputs.version }}"
+          $content = Get-Content source/CHANGELOG.md -Raw
+          $match = [regex]::Match($content, "(?ms)^## \[$([regex]::Escape($version))\].*?(?=^## \[|\z)")
+          $notes = if ($match.Success) { ($match.Value -replace "(?m)^## \[[^\]]+\][^\r\n]*\r?\n", "").Trim() } else { "" }
+          if ([string]::IsNullOrWhiteSpace($notes)) { throw "Missing changelog entry for $version" }
+          Set-Content changelog-notes.md $notes -Encoding utf8
+
+      - name: Stage draft release
+        if: steps.meta.outputs.publish == 'true'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: v${{ steps.meta.outputs.version }}
+        run: |
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" --notes-file changelog-notes.md
+          else
+            gh release create "$TAG" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" --draft --title "${TAG#v}" --notes-file changelog-notes.md
+          fi
+
+      - name: Install and check
+        working-directory: source
+        run: |
+          npm version ${{ steps.meta.outputs.version }} --no-git-tag-version --allow-same-version
+          npm ci
+          npx tsc --noEmit
+          npm test
+
+      - name: Build installer
+        working-directory: source
+        run: npx electron-vite build && npx electron-builder --win nsis portable --publish ${{ steps.meta.outputs.publish == 'true' && 'always' || 'never' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+
+      - name: Attest build provenance
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: source/dist/*.exe
+
+      - name: Write release notes
+        shell: pwsh
+        run: |
+          $version = "${{ steps.meta.outputs.version }}"
+          # The Discord bot and the in-app updater drop everything from "Verify your download" on.
+          $lines = @((Get-Content changelog-notes.md -Raw), "", "## Verify your download", "", "| File | SHA-256 |", "|---|---|")
+          foreach ($file in Get-ChildItem source/dist/*.exe) {
+            $lines += "| ``$($file.Name)`` | ``$((Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLower())`` |"
+          }
+          $lines += ""
+          $lines += "Built by GitHub Actions from the tagged source, with a signed build-provenance attestation:"
+          $lines += ""
+          $lines += '```'
+          $lines += "gh attestation verify Hivemind-Setup-$version.exe --repo kildreyn/hivemind-releases"
+          $lines += '```'
+          Set-Content release-notes.md ($lines -join "`n") -Encoding utf8
+
+      - name: Publish release
+        if: steps.meta.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release edit "v${{ steps.meta.outputs.version }}" --repo ${{ github.repository }} --notes-file release-notes.md --draft=false
+
+      - name: Keep dry-run output
+        if: steps.meta.outputs.publish != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: dry-run-${{ steps.meta.outputs.version }}
+          path: |
+            source/dist/*.exe
+            release-notes.md
+          retention-days: 3
+
+      - name: Remove trigger branch
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.event.ref }}
+        shell: bash
+        run: gh api -X DELETE "repos/${{ github.repository }}/git/refs/heads/$REF"
