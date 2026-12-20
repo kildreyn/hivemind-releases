@@ -84,6 +84,17 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
 
+      # A stable direct link to the newest installer: releases/latest/download/Hivemind-Setup.exe.
+      - name: Upload unversioned installer
+        if: steps.meta.outputs.publish == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $version = "${{ steps.meta.outputs.version }}"
+          Copy-Item "source/dist/Hivemind-Setup-$version.exe" "Hivemind-Setup.exe"
+          gh release upload "v$version" Hivemind-Setup.exe --repo ${{ github.repository }} --clobber
+
       - name: Attest build provenance
         uses: actions/attest-build-provenance@v2
         with:
