@@ -5,7 +5,7 @@ name: Build, attest & publish release
 #   gh attestation verify Hivemind-Setup-X.Y.Z.exe --repo kildreyn/hivemind-releases
 #
 # Started by kildreyn/hivemind's Release workflow, which creates a branch build/vX.Y.Z (publish)
-# or build-test/vX.Y.Z (dry run). Needs the RELEASES_TOKEN secret: read access to kildreyn/hivemind.
+# build-test/vX.Y.Z (dry run) or draft/vX.Y.Z (a draft release to test, not public). Needs the RELEASES_TOKEN secret: read access to kildreyn/hivemind.
 
 on:
   create:
@@ -17,7 +17,7 @@ permissions:
 
 jobs:
   build:
-    if: github.event.ref_type == 'branch' && (startsWith(github.event.ref, 'build/v') || startsWith(github.event.ref, 'build-test/v'))
+    if: github.event.ref_type == 'branch' && (startsWith(github.event.ref, 'build/v') || startsWith(github.event.ref, 'build-test/v') || startsWith(github.event.ref, 'draft/v'))
     runs-on: windows-latest
     timeout-minutes: 40
     steps:
@@ -27,10 +27,12 @@ jobs:
         env:
           REF: ${{ github.event.ref }}
         run: |
-          $version = $env:REF -replace '^build(-test)?/v', ''
+          $version = $env:REF -replace '^(build|build-test|draft)/v', ''
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid version in branch name: $env:REF" }
           "version=$version" >> $env:GITHUB_OUTPUT
-          "publish=$(if ($env:REF.StartsWith('build/')) { 'true' } else { 'false' })" >> $env:GITHUB_OUTPUT
+          "publish=$(if ($env:REF -notlike 'build-test/*') { 'true' } else { 'false' })" >> $env:GITHUB_OUTPUT
+          # A draft keeps the release hidden: the app updater and the bot see only published releases.
+          "final=$(if ($env:REF.StartsWith('build/')) { 'true' } else { 'false' })" >> $env:GITHUB_OUTPUT
 
       - name: Checkout tagged source
         uses: actions/checkout@v4
@@ -121,7 +123,7 @@ jobs:
         if: steps.meta.outputs.publish == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release edit "v${{ steps.meta.outputs.version }}" --repo ${{ github.repository }} --notes-file release-notes.md --draft=false
+        run: gh release edit "v${{ steps.meta.outputs.version }}" --repo ${{ github.repository }} --notes-file release-notes.md --draft=${{ steps.meta.outputs.final == 'true' && 'false' || 'true' }}
 
       - name: Keep dry-run output
         if: steps.meta.outputs.publish != 'true'
