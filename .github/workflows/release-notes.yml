@@ -1,0 +1,54 @@
+name: Rewrite release notes
+
+# Push a branch notes/vX.Y.Z to rewrite that release's notes from the source changelog (English from
+# CHANGELOG.md, Ukrainian and Russian from changelog.ts) without rebuilding. The download hashes stay.
+
+on:
+  create:
+
+permissions:
+  contents: write
+
+jobs:
+  notes:
+    if: github.event.ref_type == 'branch' && startsWith(github.event.ref, 'notes/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: releases
+          sparse-checkout: .github/scripts
+
+      - uses: actions/checkout@v4
+        with:
+          repository: kildreyn/hivemind
+          token: ${{ secrets.RELEASES_TOKEN }}
+          path: source
+          sparse-checkout: |
+            CHANGELOG.md
+            src/renderer/src/changelog.ts
+
+      - name: Rewrite notes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.event.ref }}
+        run: |
+          version="${REF#notes/v}"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Invalid version: $REF"; exit 1; }
+          awk -v v="$version" '
+            index($0, "## [" v "]") == 1 { on = 1; next }
+            on && /^## \[/ { exit }
+            on { print }' source/CHANGELOG.md > notes.md
+          grep -q '[^[:space:]]' notes.md || { echo "Missing changelog entry for $version"; exit 1; }
+          translated="$(node releases/.github/scripts/translated-notes.mjs source "$version")"
+          [ -n "$translated" ] && printf '\n%s\n' "$translated" >> notes.md
+          gh release view "v$version" --repo "$GITHUB_REPOSITORY" --json body --jq .body | sed -n '/^## Verify your download/,$p' > verify.md
+          [ -s verify.md ] && printf '\n' >> notes.md && cat verify.md >> notes.md
+          gh release edit "v$version" --repo "$GITHUB_REPOSITORY" --notes-file notes.md
+
+      - name: Remove trigger branch
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.event.ref }}
+        run: gh api -X DELETE "repos/${{ github.repository }}/git/refs/heads/$REF"

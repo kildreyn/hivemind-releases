@@ -5,7 +5,7 @@ name: Build, attest & publish release
 #   gh attestation verify Hivemind-Setup-X.Y.Z.exe --repo kildreyn/hivemind-releases
 #
 # Started by kildreyn/hivemind's Release workflow, which creates a branch build/vX.Y.Z (publish)
-# build-test/vX.Y.Z (dry run) or draft/vX.Y.Z (a draft release to test, not public). Needs the RELEASES_TOKEN secret: read access to kildreyn/hivemind.
+# build-test/vX.Y.Z (dry run) or draft/vX.Y.Z (a draft release to test, not public). notes/vX.Y.Z only rewrites the notes (release-notes.yml). Needs the RELEASES_TOKEN secret: read access to kildreyn/hivemind.
 
 on:
   create:
@@ -34,6 +34,12 @@ jobs:
           # A draft keeps the release hidden: the app updater and the bot see only published releases.
           "final=$(if ($env:REF.StartsWith('build/')) { 'true' } else { 'false' })" >> $env:GITHUB_OUTPUT
 
+      - name: Checkout release scripts
+        uses: actions/checkout@v4
+        with:
+          path: releases
+          sparse-checkout: .github/scripts
+
       - name: Checkout tagged source
         uses: actions/checkout@v4
         with:
@@ -58,6 +64,8 @@ jobs:
           $match = [regex]::Match($content, "(?ms)^## \[$([regex]::Escape($version))\].*?(?=^## \[|\z)")
           $notes = if ($match.Success) { ($match.Value -replace "(?m)^## \[[^\]]+\][^\r\n]*\r?\n", "").Trim() } else { "" }
           if ([string]::IsNullOrWhiteSpace($notes)) { throw "Missing changelog entry for $version" }
+          $translated = (node releases/.github/scripts/translated-notes.mjs source $version) -join "`n"
+          if ($translated) { $notes = "$notes`n`n$translated" }
           Set-Content changelog-notes.md $notes -Encoding utf8
 
       - name: Stage draft release
