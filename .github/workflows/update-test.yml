@@ -39,10 +39,11 @@ jobs:
           if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid version: $env:REF" }
           "VERSION=$version" >> $env:GITHUB_ENV
           npm ci
+          node -e "const fs=require('fs'),p=JSON.parse(fs.readFileSync('package.json'));p.build.publish={provider:'generic',url:'http://127.0.0.1:8123'};fs.writeFileSync('package.json',JSON.stringify(p,null,2))"
           npx electron-vite build
           foreach ($v in '0.9.0', $version) {
             npm version $v --no-git-tag-version --allow-same-version
-            npx electron-builder --win nsis --publish never "-c.publish.provider=generic" "-c.publish.url=http://127.0.0.1:8123" "-c.directories.output=dist-$v" "-c.compression=store"
+            npx electron-builder --win nsis --publish never "-c.directories.output=dist-$v" "-c.compression=store"
           }
 
       - name: Update
