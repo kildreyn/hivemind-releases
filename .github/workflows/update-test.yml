@@ -1,0 +1,66 @@
+name: Update test
+
+# Push a branch update-test/vX.Y.Z here and in kildreyn/hivemind: installs 0.9.0, serves X.Y.Z from the runner and
+# checks that Hivemind updates itself at start. Publishes nothing; only screenshots are kept.
+
+on:
+  create:
+
+permissions:
+  contents: write
+
+jobs:
+  update:
+    if: github.event.ref_type == 'branch' && startsWith(github.event.ref, 'update-test/v')
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: kildreyn/hivemind
+          ref: ${{ github.event.ref }}
+          token: ${{ secrets.RELEASES_TOKEN }}
+          path: source
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+          cache-dependency-path: source/package-lock.json
+
+      - name: Build both versions
+        working-directory: source
+        shell: pwsh
+        env:
+          REF: ${{ github.event.ref }}
+        run: |
+          $ErrorActionPreference = 'Stop'; $PSNativeCommandUseErrorActionPreference = $true
+          $version = $env:REF -replace '^update-test/v', ''
+          if ($version -notmatch '^\d+\.\d+\.\d+$') { throw "Invalid version: $env:REF" }
+          "VERSION=$version" >> $env:GITHUB_ENV
+          npm ci
+          npx electron-vite build
+          foreach ($v in '0.9.0', $version) {
+            npm version $v --no-git-tag-version --allow-same-version
+            npx electron-builder --win nsis --publish never "-c.publish.provider=generic" "-c.publish.url=http://127.0.0.1:8123" "-c.directories.output=dist-$v" "-c.compression=store"
+          }
+
+      - name: Update
+        working-directory: source
+        shell: powershell
+        run: ./scripts/test-update-windows.ps1 -SetupA "$pwd\dist-0.9.0\Hivemind-Setup-0.9.0.exe" -FeedDir "$pwd\dist-$env:VERSION" -VersionB $env:VERSION -Out "$pwd\shots"
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: shots
+          path: source/shots
+          retention-days: 3
+
+      - name: Remove trigger branch
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REF: ${{ github.event.ref }}
+        shell: bash
+        run: gh api -X DELETE "repos/${{ github.repository }}/git/refs/heads/$REF"
